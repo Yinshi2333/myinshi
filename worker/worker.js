@@ -31,7 +31,7 @@ const K = {
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type,X-Token,X-Push-Key',
+  'Access-Control-Allow-Headers': 'Content-Type,X-Token,X-Push-Key,X-Param',
   'Access-Control-Max-Age': '86400',
 };
 
@@ -222,6 +222,18 @@ async function validToken(env, req) {
   if (Number(exp) * 1000 < Date.now()) return false;
   return safeEqual(sig, await hmac(`page|${exp}`, env.SECRET || ''));
 }
+async function issueParamToken(env) {
+  const exp = Math.floor(Date.now() / 1000) + 2 * 3600;
+  const sig = await hmac(`param|${exp}`, env.SECRET || '');
+  return `${exp}.${sig}`;
+}
+async function validParamToken(env, req) {
+  const t = req.headers.get('X-Param') || '';
+  const [exp, sig] = t.split('.');
+  if (!exp || !sig) return false;
+  if (Number(exp) * 1000 < Date.now()) return false;
+  return safeEqual(sig, await hmac(`param|${exp}`, env.SECRET || ''));
+}
 async function dlUrl(env, id) {
   const exp = Math.floor(Date.now() / 1000) + DL_TTL;
   const sig = (await hmac(`dl|${id}|${exp}`, env.SECRET || '')).slice(0, 32);
@@ -249,8 +261,29 @@ export default {
         return jsonOut({ ok: true, blocked: q.blocked, worst: q.worst, guardAt: q.guardAt });
       }
 
+      /* 参数页密码（未设置 PARAM_PW 时保持旧的公开行为） */
+      if (path === '/api/params/auth' && request.method === 'POST') {
+        const q0 = await checkQuota(env);
+        if (q0.blocked) return err('QUOTA_LOCK', '额度已达保护线，功能已锁定', 403, { quota: q0 });
+        if (!env.PARAM_PW) return jsonOut({ ok: true, token: 'open' });
+        const b0 = await request.json().catch(() => ({}));
+        const pw0 = String(b0.pw || '');
+        const rl0 = await rlCheck(env, request);
+        if (!rl0.ok) return err('TOO_MANY', '尝试过于频繁，请 ' + rl0.wait + ' 分钟后再试', 429);
+        if (safeEqual(pw0, env.PARAM_PW)) {
+          await rlClear(env, rl0.id, rl0.st);
+          return jsonOut({ ok: true, token: await issueParamToken(env) });
+        }
+        await rlFail(env, rl0.id, rl0.st);
+        return err('BAD_PW', '密码不正确', 401);
+      }
+
       /* 参数页数据 */
       if (path === '/api/status') {
+        if (env.PARAM_PW) {
+          const okp = (await validParamToken(env, request)) || (await validToken(env, request));
+          if (!okp) return err('NO_AUTH', '请先输入参数页密码', 401);
+        }
         const [q, st, server] = await Promise.all([checkQuota(env), loadStats(env), getJson(env, K.server, null)]);
         const days = Object.entries(st.days).sort().slice(-7).map(([d, v]) => ({ d, v: v.v || 0, u: v.u || 0 }));
         const today = st.days[dayKey()] || { v: 0, u: 0, c: {}, dev: {} };
