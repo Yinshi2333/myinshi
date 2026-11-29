@@ -209,18 +209,30 @@ async function guardPw(env, request, pw, salt, hash) {
   return { ok: true };
 }
 
-/* ---------- 令牌 ---------- */
-async function issueToken(env) {
+/* ---------- 令牌 ----------
+   字符串格式仍是 exp.sig，但作用域被编进签名：sig = HMAC(`tok|exp|scope`)。
+   同一串令牌只对签发它的作用域有效，因此「记录页密码」换到的令牌
+   打不开文件接口，反之亦然；主人密码签发 scope=all。 */
+async function issueToken(env, scope) {
   const exp = Math.floor(Date.now() / 1000) + TOKEN_TTL;
-  const sig = await hmac(`page|${exp}`, env.SECRET || '');
+  const sig = await hmac(`tok|${exp}|${scope}`, env.SECRET || '');
   return `${exp}.${sig}`;
 }
-async function validToken(env, req) {
+async function tokenScope(env, req) {
   const t = req.headers.get('X-Token') || '';
   const [exp, sig] = t.split('.');
-  if (!exp || !sig) return false;
-  if (Number(exp) * 1000 < Date.now()) return false;
-  return safeEqual(sig, await hmac(`page|${exp}`, env.SECRET || ''));
+  if (!exp || !sig) return null;
+  if (Number(exp) * 1000 < Date.now()) return null;
+  for (const s of ['all', 'rec', 'fil']) {
+    if (safeEqual(sig, await hmac(`tok|${exp}|${s}`, env.SECRET || ''))) return s;
+  }
+  return null;
+}
+async function validToken(env, req, need) {
+  const s = await tokenScope(env, req);
+  if (!s) return false;
+  if (!need) return true;
+  return s === 'all' || s === need;
 }
 async function issueParamToken(env) {
   const exp = Math.floor(Date.now() / 1000) + 2 * 3600;
@@ -281,7 +293,7 @@ export default {
       /* 参数页数据 */
       if (path === '/api/status') {
         if (env.PARAM_PW) {
-          const okp = (await validParamToken(env, request)) || (await validToken(env, request));
+          const okp = (await validParamToken(env, request)) || (await validToken(env, request, 'all'));
           if (!okp) return err('NO_AUTH', '请先输入参数页密码', 401);
         }
         const [q, st, server] = await Promise.all([checkQuota(env), loadStats(env), getJson(env, K.server, null)]);
@@ -309,7 +321,8 @@ export default {
         if (!rlf.ok) return err('TOO_MANY', '尝试过于频繁，请 ' + rlf.wait + ' 分钟后再试', 429);
         if (safeEqual(pwf, env.FILE_PW || env.PAGE_PW || '') || isMaster(env, pwf)) {
           await rlClear(env, rlf.id, rlf.st);
-          return jsonOut({ ok: true, token: await issueToken(env) });
+          const scf = isMaster(env, pwf) ? 'all' : 'fil';
+          return jsonOut({ ok: true, token: await issueToken(env, scf), scope: scf });
         }
         await rlFail(env, rlf.id, rlf.st);
         return err('BAD_PW', '密码不正确', 401);
@@ -325,7 +338,8 @@ export default {
         if (!rl.ok) return err('TOO_MANY', '尝试过于频繁，请 ' + rl.wait + ' 分钟后再试', 429);
         if (safeEqual(pw, env.PAGE_PW || '') || isMaster(env, pw)) {
           await rlClear(env, rl.id, rl.st);
-          return jsonOut({ ok: true, token: await issueToken(env) });
+          const sc = isMaster(env, pw) ? 'all' : 'rec';
+          return jsonOut({ ok: true, token: await issueToken(env, sc), scope: sc });
         }
         await rlFail(env, rl.id, rl.st);
         return err('BAD_PW', '密码不正确', 401);
@@ -333,8 +347,10 @@ export default {
 
       /* ---------- 记录 ---------- */
       if (path === '/api/list') {
-        if (!(await validToken(env, request))) return err('NO_AUTH', '请先进入页面', 401);
-        const kind = url.searchParams.get('kind') || 'records';
+        const kind0 = url.searchParams.get('kind') || 'records';
+        if (!(await validToken(env, request, kind0 === 'records' ? 'rec' : 'fil')))
+          return err('NO_AUTH', '请先进入页面', 401);
+        const kind = kind0;
         if (kind === 'records') {
           const records = await getJson(env, K.records, []);
           const files = await getJson(env, K.files, []);
@@ -352,7 +368,7 @@ export default {
       }
 
       if (path === '/api/record/open' && request.method === 'POST') {
-        if (!(await validToken(env, request))) return err('NO_AUTH', '请先进入页面', 401);
+        if (!(await validToken(env, request, 'rec'))) return err('NO_AUTH', '请先进入页面', 401);
         if ((await checkQuota(env)).blocked) return err('QUOTA_LOCK', '额度已达保护线，功能已锁定', 403);
         const body = await request.json().catch(() => ({}));
         const records = await getJson(env, K.records, []);
@@ -371,7 +387,7 @@ export default {
       }
 
       if (path === '/api/record/save' && request.method === 'POST') {
-        if (!(await validToken(env, request))) return err('NO_AUTH', '请先进入页面', 401);
+        if (!(await validToken(env, request, 'rec'))) return err('NO_AUTH', '请先进入页面', 401);
         if ((await checkQuota(env)).blocked) return err('QUOTA_LOCK', '额度已达保护线，功能已锁定', 403);
         const b = await request.json().catch(() => ({}));
         const name = String(b.name || '').trim();
@@ -403,7 +419,7 @@ export default {
       }
 
       if (path === '/api/record/delete' && request.method === 'POST') {
-        if (!(await validToken(env, request))) return err('NO_AUTH', '请先进入页面', 401);
+        if (!(await validToken(env, request, 'rec'))) return err('NO_AUTH', '请先进入页面', 401);
         if ((await checkQuota(env)).blocked) return err('QUOTA_LOCK', '额度已达保护线，功能已锁定', 403);
         const b = await request.json().catch(() => ({}));
         const records = await getJson(env, K.records, []);
@@ -424,7 +440,7 @@ export default {
 
       /* ---------- 文件 ---------- */
       if (path === '/api/file/upload' && request.method === 'POST') {
-        if (!(await validToken(env, request))) return err('NO_AUTH', '请先进入页面', 401);
+        if (!(await validToken(env, request, 'fil'))) return err('NO_AUTH', '请先进入页面', 401);
         const q = await checkQuota(env);
         if (q.blocked) return err('QUOTA_LOCK', '额度已达保护线，功能已锁定', 403, { quota: q });
 
@@ -467,7 +483,7 @@ export default {
       }
 
       if (path === '/api/file/open' && request.method === 'POST') {
-        if (!(await validToken(env, request))) return err('NO_AUTH', '请先进入页面', 401);
+        if (!(await validToken(env, request, 'fil'))) return err('NO_AUTH', '请先进入页面', 401);
         if ((await checkQuota(env)).blocked) return err('QUOTA_LOCK', '额度已达保护线，功能已锁定', 403);
         const b = await request.json().catch(() => ({}));
         const files = await getJson(env, K.files, []);
@@ -481,7 +497,7 @@ export default {
       }
 
       if (path === '/api/file/delete' && request.method === 'POST') {
-        if (!(await validToken(env, request))) return err('NO_AUTH', '请先进入页面', 401);
+        if (!(await validToken(env, request, 'fil'))) return err('NO_AUTH', '请先进入页面', 401);
         if ((await checkQuota(env)).blocked) return err('QUOTA_LOCK', '额度已达保护线，功能已锁定', 403);
         const b = await request.json().catch(() => ({}));
         const files = await getJson(env, K.files, []);

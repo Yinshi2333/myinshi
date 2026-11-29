@@ -7,7 +7,27 @@
     'https://yinshi-api.yinshi98233.workers.dev',
   ];
   const LS_API = 'ys_api_base';
-  const SS = { tok: 'ys_tok', rec: 'ys_ok_rec', fil: 'ys_ok_fil', par: 'ys_ok_par', ptok: 'ys_par_tok' };
+  const SS = {
+    tok: 'ys_tok', tokRec: 'ys_tok_rec', tokFil: 'ys_tok_fil',
+    rec: 'ys_ok_rec', fil: 'ys_ok_fil', par: 'ys_ok_par', ptok: 'ys_par_tok',
+  };
+
+  /* 令牌按页面分开存：记录页拿到的 rec 令牌打不开文件接口，反之亦然 */
+  function tokStore(kind, tok, scope) {
+    sessionStorage.setItem(kind === 'records' ? SS.tokRec : SS.tokFil,
+      JSON.stringify({ t: tok, s: scope || '' }));
+  }
+  function tokLoad(kind) {
+    const need = kind === 'records' ? 'rec' : 'fil';
+    const order = kind === 'records' ? [SS.tokRec, SS.tokFil] : [SS.tokFil, SS.tokRec];
+    for (const k of order) {
+      try {
+        const o = JSON.parse(sessionStorage.getItem(k) || 'null');
+        if (o && o.t && (o.s === 'all' || o.s === need)) return o.t;
+      } catch (e) {}
+    }
+    return '';
+  }
 
   const state = {
     api: localStorage.getItem(LS_API) || '',
@@ -90,6 +110,8 @@
     if (data && data.error === 'NO_AUTH') {
       state.token = '';
       sessionStorage.removeItem(SS.tok);
+      sessionStorage.removeItem(SS.tokRec);
+      sessionStorage.removeItem(SS.tokFil);
       sessionStorage.removeItem(SS.rec);
       sessionStorage.removeItem(SS.fil);
     }
@@ -162,7 +184,8 @@
   /* ---------- 整站密码 ---------- */
   async function ensureGate(kind) {
     const flag = kind === 'records' ? SS.rec : SS.fil;
-    if (sessionStorage.getItem(flag) && state.token) return true;
+    const saved = tokLoad(kind);
+    if (sessionStorage.getItem(flag) && saved) { state.token = saved; return true; }
     const label = kind === 'records' ? '记录' : '文件';
     const pw = await askPw({
       title: '进入' + label,
@@ -172,7 +195,12 @@
         /* 记录页与文件页各有独立的服务端口令口子，前端不保存任何哈希 */
         const ep = kind === 'records' ? '/api/auth' : '/api/fileauth';
         const r = await call(ep, { method: 'POST', body: JSON.stringify({ pw: p }) });
-        if (r.ok) { state.token = r.token; sessionStorage.setItem(SS.tok, r.token); return null; }
+        if (r.ok) {
+          state.token = r.token;
+          sessionStorage.setItem(SS.tok, r.token);
+          tokStore(kind, r.token, r.scope);
+          return null;
+        }
         if (r.error === 'QUOTA_LOCK') return '额度已达保护线，暂时无法进入';
         if (r.error === 'TOO_MANY') return r.message || '尝试过于频繁，请稍后再试';
         return '密码不正确';
