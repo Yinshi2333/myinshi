@@ -24,14 +24,20 @@ def log(msg):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ocpus", type=float, default=4)
-    ap.add_argument("--mem", type=float, default=24)
-    ap.add_argument("--boot", type=int, default=20, help="启动卷 GB（免费总额 200G，注意别超）")
+    ap.add_argument("--ocpus", type=float, default=2)
+    ap.add_argument("--mem", type=float, default=12)
+    ap.add_argument("--boot", type=int, default=20, help="启动卷 GB（Always Free 磁盘总额 200G）")
     ap.add_argument("--interval", type=int, default=540, help="两次尝试间隔秒数")
     ap.add_argument("--days", type=float, default=3, help="最多跑几天")
     ap.add_argument("--name", default="yinshi-a1")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+
+    # ---- Always Free 硬上限校验，超了直接拒绝，避免产生费用 ----
+    if a.ocpus > 4 or a.mem > 24:
+        sys.exit("超出 Always Free 上限（最多 4 OCPU / 24 GB），已拒绝执行")
+    if a.boot > 200:
+        sys.exit("启动卷超出 Always Free 磁盘总额（200 GB），已拒绝执行")
 
     cfg = oci.config.from_file()
     tenancy = cfg["tenancy"]
@@ -73,7 +79,19 @@ def main():
         sys.exit("找不到 SSH 公钥（用于登录新实例）")
     log(f"SSH 公钥: ...{pub[-24:]}")
 
-    log(f"计划: {a.ocpus} OCPU / {a.mem} GB 内存 / 启动卷 {a.boot} GB")
+    used = 0
+    try:
+        for bv in oci.core.BlockstorageClient(cfg).list_boot_volumes(tenancy).data:
+            used += bv.size_in_gbs or 0
+    except Exception:
+        pass
+    log("=== 免费额度核对 ===")
+    log(f"  CPU/内存 : {a.ocpus:g} OCPU / {a.mem:g} GB   (Always Free 上限 4 / 24) ✓")
+    log(f"  启动卷   : {a.boot} GB             (Always Free 磁盘总额 200 GB，已用 {used:.0f} GB)")
+    log(f"  公网 IPv4: 创建时自动分配（临时公网 IP，不计费）✓")
+    if used + a.boot > 200:
+        log(f"  ⚠️ 警告：磁盘会超出 200 GB 免费额度（{used:.0f}+{a.boot}>{200}），请减小 --boot")
+    log(f"计划: {a.ocpus:g} OCPU / {a.mem:g} GB 内存 / 启动卷 {a.boot} GB / 公网 IP 自动分配")
     if a.dry_run:
         log("dry-run 结束，环境正常")
         return 0
@@ -92,7 +110,10 @@ def main():
                         ocpus=a.ocpus, memory_in_gbs=a.mem),
                     source_details=oci.core.models.InstanceSourceViaImageDetails(
                         image_id=img.id, boot_volume_size_in_gbs=a.boot),
-                    subnet_id=subnet.id,
+                    create_vnic_details=oci.core.models.CreateVnicDetails(
+                        subnet_id=subnet.id,
+                        assign_public_ip=True,
+                        assign_private_dns_record=True),
                     display_name=a.name,
                     metadata={"ssh_authorized_keys": pub},
                 )
