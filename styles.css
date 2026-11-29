@@ -166,13 +166,6 @@ body[data-view="home"] .nav-params{background:rgba(255,255,255,.78);border-color
 .hc-ico{font-size:20px;color:#2f4f60;opacity:.85}
 .hc-tt{font-family:var(--serif);font-size:22px;letter-spacing:.1em;color:#16262f}
 .hc-ds{font-size:11.5px;letter-spacing:.04em;color:#4b6270}
-.home-foot{
-  margin:46px 0 0;font-size:11px;letter-spacing:.14em;color:#3b5563;
-  padding:7px 15px;border-radius:20px;
-  background:rgba(255,255,255,.40);
-  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
-  border:1px solid rgba(255,255,255,.5);
-}
 
 /* ============ 内页通用 ============ */
 .view-inner{padding:96px 22px 64px}
@@ -468,7 +461,6 @@ body[data-view="home"] .nav-params{background:rgba(255,255,255,.78);border-color
   .home-actions{gap:11px;margin-top:32px;width:100%}
   .home-card{width:100%;max-width:330px;padding:18px}
   .hc-tt{font-size:19px}
-  .home-foot{margin-top:34px;font-size:10px;letter-spacing:.1em;padding:0 10px}
   .editor-foot{gap:8px}
   .pw-inline{width:calc(50% - 5px)}
   #recSaveBtn{margin-left:0;width:100%}
