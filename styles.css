@@ -67,7 +67,7 @@ body[data-view="params"] .topbar{
 }
 .brand-txt{
   font-family:var(--serif);
-  font-size:21px;letter-spacing:1.5px;font-weight:600;
+  font-size:21px;letter-spacing:1.5px;font-weight:700;
   color:var(--ink);
   transition:opacity .2s ease,letter-spacing .3s ease;
 }
@@ -76,7 +76,7 @@ body[data-view="params"] .topbar{
 .nav-btn{
   border:0;background:transparent;
   padding:8px 14px;border-radius:11px;
-  font-size:14px;color:var(--ink2);letter-spacing:.6px;
+  font-size:14px;color:var(--ink2);letter-spacing:.6px;font-weight:600;
   transition:all .2s ease;
 }
 .nav-btn:hover{background:rgba(255,255,255,.6);color:var(--ink)}
@@ -161,17 +161,11 @@ body[data-view="home"] .nav-params{background:rgba(255,255,255,.78);border-color
   display:flex;flex-direction:column;gap:6px;
   transition:transform .3s cubic-bezier(.2,.8,.3,1),background .3s ease,box-shadow .3s ease;
 }
+.home-card.solo{justify-content:center;gap:10px}
 .home-card:hover{transform:translateY(-4px);background:rgba(255,255,255,.96);box-shadow:0 22px 48px rgba(24,44,58,.22)}
 .hc-ico{font-size:20px;color:#2f4f60;opacity:.85}
 .hc-tt{font-family:var(--serif);font-size:22px;letter-spacing:.1em;color:#16262f}
 .hc-ds{font-size:11.5px;letter-spacing:.04em;color:#4b6270}
-.home-foot{
-  margin:46px 0 0;font-size:11px;letter-spacing:.14em;color:#3b5563;
-  padding:7px 15px;border-radius:20px;
-  background:rgba(255,255,255,.40);
-  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
-  border:1px solid rgba(255,255,255,.5);
-}
 
 /* ============ 内页通用 ============ */
 .view-inner{padding:96px 22px 64px}
@@ -467,7 +461,6 @@ body[data-view="home"] .nav-params{background:rgba(255,255,255,.78);border-color
   .home-actions{gap:11px;margin-top:32px;width:100%}
   .home-card{width:100%;max-width:330px;padding:18px}
   .hc-tt{font-size:19px}
-  .home-foot{margin-top:34px;font-size:10px;letter-spacing:.1em;padding:0 10px}
   .editor-foot{gap:8px}
   .pw-inline{width:calc(50% - 5px)}
   #recSaveBtn{margin-left:0;width:100%}

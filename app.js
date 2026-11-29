@@ -7,7 +7,10 @@
     'https://yinshi-api.yinshi98233.workers.dev',
   ];
   const LS_API = 'ys_api_base';
-  const SS = { tok: 'ys_tok', rec: 'ys_ok_rec', fil: 'ys_ok_fil' };
+  const SS = { tok: 'ys_tok', rec: 'ys_ok_rec', fil: 'ys_ok_fil', par: 'ys_ok_par' };
+
+  /* 参数页密码的 SHA-256（明文不落在源码里） */
+  const PARAMS_HASH = 'ffee99c0babc453ee93fa1e46da0d31897859916f8d6e0171fed501e371cd1e1';
 
   const state = {
     api: localStorage.getItem(LS_API) || '',
@@ -178,9 +181,43 @@
     return true;
   }
 
+  async function sha256Hex(str) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function ensureParamsGate() {
+    if (sessionStorage.getItem(SS.par)) return true;
+    const pw = await askPw({
+      title: '进入参数',
+      desc: '请输入参数页面密码',
+      okText: '进入',
+      verify: async (p) => {
+        try {
+          return (await sha256Hex(p)) === PARAMS_HASH ? null : '密码不正确';
+        } catch (e) {
+          return '当前浏览器不支持，请用 HTTPS 打开';
+        }
+      },
+    });
+    if (pw === null) return false;
+    sessionStorage.setItem(SS.par, '1');
+    return true;
+  }
+
   /* ---------- 路由 ---------- */
   function go(view, silent) {
-    if (view !== 'home' && view !== 'params') {
+    if (view === 'params') {
+      /* 门禁弹窗背后保持主界面场景，避免直接开 #params 时是空白灰底 */
+      if (!document.querySelector('#view-home.active')) paint('home');
+      ensureParamsGate().then((ok) => {
+        if (!ok) return;
+        paint('params');
+        if (!silent) location.hash = view;
+      });
+      return;
+    }
+    if (view !== 'home') {
       ensureGate(view).then((ok) => { if (ok) paint(view); else paint('home'); });
       if (!silent) location.hash = view;
       return;
