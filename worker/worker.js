@@ -160,6 +160,55 @@ async function checkQuota(env) {
   return buildQuota(st, server, records, files);
 }
 
+/* ---------- 防爆破（同一 IP + UA 连续错 8 次，锁 15 分钟） ---------- */
+const RL = { max: 8, window: 10 * 60 * 1000, block: 15 * 60 * 1000 };
+
+async function rlId(request, env) {
+  const ip = request.headers.get('CF-Connecting-IP') || '0';
+  const ua = (request.headers.get('User-Agent') || '').slice(0, 60);
+  return (await hmac(`rl|${ip}|${ua}`, env.SECRET || 'x')).slice(0, 20);
+}
+
+async function rlCheck(env, request) {
+  const id = await rlId(request, env);
+  const st = (await getJson(env, '_data/rl.json', null)) || { e: {} };
+  if (!st.e) st.e = {};
+  const rec = st.e[id];
+  if (rec && rec.u && rec.u > Date.now()) {
+    return { id, ok: false, wait: Math.max(1, Math.ceil((rec.u - Date.now()) / 60000)), st };
+  }
+  return { id, ok: true, st };
+}
+
+async function rlFail(env, id, st) {
+  const now = Date.now();
+  const rec = st.e[id] || { f: 0, t: now, u: 0 };
+  if (now - rec.t > RL.window) { rec.f = 0; rec.t = now; }
+  rec.f += 1;
+  if (rec.f >= RL.max) { rec.u = now + RL.block; rec.f = 0; rec.t = now; }
+  st.e[id] = rec;
+  for (const k of Object.keys(st.e)) {
+    const v = st.e[k];
+    if ((!v.u || v.u < now) && now - v.t > 3600000) delete st.e[k];
+  }
+  try { await putJson(env, '_data/rl.json', st); } catch (e) {}
+}
+
+async function rlClear(env, id, st) {
+  if (!st.e[id]) return;
+  delete st.e[id];
+  try { await putJson(env, '_data/rl.json', st); } catch (e) {}
+}
+
+async function guardPw(env, request, pw, salt, hash) {
+  const rl = await rlCheck(env, request);
+  if (!rl.ok) return { blocked: true, wait: rl.wait };
+  const ok = isMaster(env, pw) || safeEqual(await hashPw(pw, salt), hash);
+  if (!ok) { await rlFail(env, rl.id, rl.st); return { ok: false }; }
+  await rlClear(env, rl.id, rl.st);
+  return { ok: true };
+}
+
 /* ---------- 令牌 ---------- */
 async function issueToken(env) {
   const exp = Math.floor(Date.now() / 1000) + TOKEN_TTL;
@@ -223,9 +272,13 @@ export default {
         if (q.blocked) return err('QUOTA_LOCK', '额度已达保护线，功能已锁定', 403, { quota: q });
         const body = await request.json().catch(() => ({}));
         const pw = String(body.pw || '');
+        const rl = await rlCheck(env, request);
+        if (!rl.ok) return err('TOO_MANY', '尝试过于频繁，请 ' + rl.wait + ' 分钟后再试', 429);
         if (safeEqual(pw, env.PAGE_PW || '') || isMaster(env, pw)) {
+          await rlClear(env, rl.id, rl.st);
           return jsonOut({ ok: true, token: await issueToken(env) });
         }
+        await rlFail(env, rl.id, rl.st);
         return err('BAD_PW', '密码不正确', 401);
       }
 
@@ -257,8 +310,9 @@ export default {
         const rec = records.find((r) => r.id === body.id);
         if (!rec) return err('NOT_FOUND', '记录不存在', 404);
         const pw = String(body.pw || '');
-        const ok = isMaster(env, pw) || safeEqual(await hashPw(pw, rec.salt), rec.hash);
-        if (!ok) return err('BAD_PW', '密码不正确', 401);
+        const g = await guardPw(env, request, pw, rec.salt, rec.hash);
+        if (g.blocked) return err('TOO_MANY', '尝试过于频繁，请 ' + g.wait + ' 分钟后再试', 429);
+        if (!g.ok) return err('BAD_PW', '密码不正确', 401);
         const files = await getJson(env, K.files, []);
         const att = [];
         for (const f of files.filter((x) => x.rid === rec.id)) {
@@ -282,8 +336,9 @@ export default {
         if (b.id) {
           const rec = records.find((r) => r.id === b.id);
           if (!rec) return err('NOT_FOUND', '记录不存在', 404);
-          const ok = isMaster(env, pw) || safeEqual(await hashPw(pw, rec.salt), rec.hash);
-          if (!ok) return err('BAD_PW', '密码不正确', 401);
+          const g = await guardPw(env, request, pw, rec.salt, rec.hash);
+          if (g.blocked) return err('TOO_MANY', '尝试过于频繁，请 ' + g.wait + ' 分钟后再试', 429);
+          if (!g.ok) return err('BAD_PW', '密码不正确', 401);
           rec.name = name; rec.note = note; rec.body = cont; rec.upd = now;
           if (!isMaster(env, pw)) { rec.salt = uid(8); rec.hash = await hashPw(pw, rec.salt); }
           await putJson(env, K.records, records);
@@ -306,8 +361,9 @@ export default {
         const rec = records.find((r) => r.id === b.id);
         if (!rec) return err('NOT_FOUND', '记录不存在', 404);
         const pw = String(b.pw || '');
-        const ok = isMaster(env, pw) || safeEqual(await hashPw(pw, rec.salt), rec.hash);
-        if (!ok) return err('BAD_PW', '密码不正确', 401);
+        const g = await guardPw(env, request, pw, rec.salt, rec.hash);
+        if (g.blocked) return err('TOO_MANY', '尝试过于频繁，请 ' + g.wait + ' 分钟后再试', 429);
+        if (!g.ok) return err('BAD_PW', '密码不正确', 401);
         const files = await getJson(env, K.files, []);
         const keep = [], drop = [];
         for (const f of files) (f.rid === rec.id ? drop : keep).push(f);
@@ -369,8 +425,9 @@ export default {
         const f = files.find((x) => x.id === b.id);
         if (!f) return err('NOT_FOUND', '文件不存在', 404);
         const pw = String(b.pw || '');
-        const ok = isMaster(env, pw) || safeEqual(await hashPw(pw, f.salt), f.hash);
-        if (!ok) return err('BAD_PW', '密码不正确', 401);
+        const g = await guardPw(env, request, pw, f.salt, f.hash);
+        if (g.blocked) return err('TOO_MANY', '尝试过于频繁，请 ' + g.wait + ' 分钟后再试', 429);
+        if (!g.ok) return err('BAD_PW', '密码不正确', 401);
         return jsonOut({ ok: true, url: await dlUrl(env, f.id), name: f.name, filename: f.filename, size: f.size, note: f.note, type: f.type });
       }
 
@@ -382,8 +439,9 @@ export default {
         const f = files.find((x) => x.id === b.id);
         if (!f) return err('NOT_FOUND', '文件不存在', 404);
         const pw = String(b.pw || '');
-        const ok = isMaster(env, pw) || safeEqual(await hashPw(pw, f.salt), f.hash);
-        if (!ok) return err('BAD_PW', '密码不正确', 401);
+        const g = await guardPw(env, request, pw, f.salt, f.hash);
+        if (g.blocked) return err('TOO_MANY', '尝试过于频繁，请 ' + g.wait + ' 分钟后再试', 429);
+        if (!g.ok) return err('BAD_PW', '密码不正确', 401);
         await env.BUCKET.delete(f.key);
         await putJson(env, K.files, files.filter((x) => x.id !== f.id));
         return jsonOut({ ok: true });
