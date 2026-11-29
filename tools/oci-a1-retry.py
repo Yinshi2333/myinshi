@@ -34,8 +34,8 @@ def main():
     a = ap.parse_args()
 
     # ---- Always Free 硬上限校验，超了直接拒绝，避免产生费用 ----
-    if a.ocpus > 4 or a.mem > 24:
-        sys.exit("超出 Always Free 上限（最多 4 OCPU / 24 GB），已拒绝执行")
+    if a.ocpus > 2 or a.mem > 12:
+        sys.exit("超出 Always Free 上限（2026-06-15 起为 2 OCPU / 12 GB），已拒绝执行")
     if a.boot > 200:
         sys.exit("启动卷超出 Always Free 磁盘总额（200 GB），已拒绝执行")
 
@@ -86,7 +86,7 @@ def main():
     except Exception:
         pass
     log("=== 免费额度核对 ===")
-    log(f"  CPU/内存 : {a.ocpus:g} OCPU / {a.mem:g} GB   (Always Free 上限 4 / 24) ✓")
+    log(f"  CPU/内存 : {a.ocpus:g} OCPU / {a.mem:g} GB   (Always Free 上限 2 / 12) ✓")
     log(f"  启动卷   : {a.boot} GB             (Always Free 磁盘总额 200 GB，已用 {used:.0f} GB)")
     log(f"  公网 IPv4: 创建时自动分配（临时公网 IP，不计费）✓")
     if used + a.boot > 200:
