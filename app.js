@@ -229,6 +229,7 @@
       return;
     }
     if (view !== 'home') {
+      if (!document.querySelector('#view-home.active')) paint('home');
       ensureGate(view).then((ok) => { if (ok) paint(view); else paint('home'); });
       if (!silent) location.hash = view;
       return;
