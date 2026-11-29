@@ -36,3 +36,10 @@ report.sh       甲骨文服务器状态上报脚本（每 5 分钟，纯出站�
 - 甲骨文出站 10 TB / 月
 
 详见 [部署指南.md](部署指南.md)。
+
+## 相关仓库
+
+运维脚本（甲骨文 A1 抢容量、OCI 密钥生成）已独立到：
+[Yinshi2333/oracle-a1-tool](https://github.com/Yinshi2333/oracle-a1-tool)
+
+本仓库只放网站代码，不再包含 `tools/`。
