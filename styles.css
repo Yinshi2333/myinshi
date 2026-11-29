@@ -161,7 +161,6 @@ body[data-view="home"] .nav-params{background:rgba(255,255,255,.78);border-color
   display:flex;flex-direction:column;gap:6px;
   transition:transform .3s cubic-bezier(.2,.8,.3,1),background .3s ease,box-shadow .3s ease;
 }
-.home-card.solo{justify-content:center;gap:10px}
 .home-card:hover{transform:translateY(-4px);background:rgba(255,255,255,.96);box-shadow:0 22px 48px rgba(24,44,58,.22)}
 .hc-ico{font-size:20px;color:#2f4f60;opacity:.85}
 .hc-tt{font-family:var(--serif);font-size:22px;letter-spacing:.1em;color:#16262f}
