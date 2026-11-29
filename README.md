@@ -6,6 +6,11 @@
 
 ```
 index.html      主界面（海洋 / 天空 / 礁壁）+ 记录 + 文件 + 参数
+styles.css      样式
+app.js          前端逻辑
+worker/worker.js  Cloudflare Worker（接口 + 额度熔断）
+report.sh       甲骨文额度上报（每 5 分钟）
+oracle-init.sh  甲骨文服务器一键初始化
 styles.css      样式（轻雅灰、颗粒质感）
 app.js          全部前端逻辑
 worker/worker.js  API（Cloudflare Worker，管记录、文件、统计、额度保护）
