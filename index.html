@@ -8,7 +8,9 @@
 <link rel="icon" href="favicon.ico?v=20261129b" sizes="any" />
 <link rel="icon" href="favicon.svg?v=20261129b" type="image/svg+xml" />
 <link rel="apple-touch-icon" href="apple-touch-icon.png?v=20261129b" />
-<link rel="stylesheet" href="styles.css?v=20261129f" />
+<link rel="preconnect" href="https://api.myinshi.com" crossorigin />
+<link rel="dns-prefetch" href="https://api.myinshi.com" />
+<link rel="stylesheet" href="styles.css?v=20261129i" />
 </head>
 <body>
 
@@ -363,6 +365,19 @@
       <div class="stat-row" id="statRow"></div>
       <div class="spark" id="spark"></div>
       <div class="geo" id="geo"></div>
+      <div class="visit-block">
+        <div class="visit-title">
+          <strong>访客明细</strong>
+          <div class="visit-tools">
+            <select id="visitDay" aria-label="选择日期"></select>
+            <span class="hint" id="visitCount"></span>
+          </div>
+        </div>
+        <div class="visit-head">
+          <span>时间</span><span>IP</span><span>地区</span><span>设备</span><span>浏览器</span>
+        </div>
+        <div class="visit-list" id="visitList"></div>
+      </div>
     </section>
 
     <section class="panel server-panel">
@@ -404,6 +419,6 @@
 
 <div class="toast" id="toast"></div>
 
-<script src="app.js?v=20261129f"></script>
+<script src="app.js?v=20261129l"></script>
 </body>
 </html>

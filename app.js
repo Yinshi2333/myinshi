@@ -2,9 +2,9 @@
 (function () {
   'use strict';
 
+  /* 只用自有域名。workers.dev 在部分网络下不可达（会白等超时），不再作为备选。 */
   const API_LIST = [
     'https://api.myinshi.com',
-    'https://yinshi-api.yinshi98233.workers.dev',
   ];
   const LS_API = 'ys_api_base';
   const SS = {
@@ -69,6 +69,23 @@
     const p = (x) => String(x).padStart(2, '0');
     return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
+  /* 访客明细用：精确到秒 */
+  function fmtTime(ts) {
+    if (!ts) return '—';
+    const d = new Date(ts);
+    const p = (x) => String(x).padStart(2, '0');
+    return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+  /* 国家/地区代码 → 中文名（只列常见，未命中直接显示代码） */
+  const CC_NAME = {
+    CN: '中国', HK: '中国香港', TW: '中国台湾', MO: '中国澳门',
+    US: '美国', JP: '日本', SG: '新加坡', KR: '韩国', GB: '英国',
+    DE: '德国', FR: '法国', NL: '荷兰', CA: '加拿大', AU: '澳大利亚',
+    RU: '俄罗斯', IN: '印度', BR: '巴西', VN: '越南', TH: '泰国',
+    MY: '马来西亚', PH: '菲律宾', ID: '印度尼西亚', IT: '意大利',
+    ES: '西班牙', SE: '瑞典', CH: '瑞士', AE: '阿联酋', TR: '土耳其',
+  };
+  function ccName(c) { return CC_NAME[c] || c || ''; }
   function fmtAgo(ts) {
     if (!ts) return '等待上报';
     const s = Math.floor((Date.now() - ts) / 1000);
@@ -118,23 +135,34 @@
     return data;
   }
 
+  /* 探测接口地址。已有缓存地址时立即返回，真正的探测放到后台，不阻塞首屏渲染 */
   async function pickApi() {
-    const list = state.api ? [state.api].concat(API_LIST.filter((x) => x !== state.api)) : API_LIST.slice();
-    for (const base of list) {
-      try {
-        const ctl = new AbortController();
-        const t = setTimeout(() => ctl.abort(), 6000);
-        const r = await fetch(base + '/api/ping', { signal: ctl.signal, cache: 'no-store' });
-        clearTimeout(t);
-        if (!r.ok) continue;
-        const d = await r.json();
-        if (d && d.ok) {
-          state.api = base;
-          localStorage.setItem(LS_API, base);
-          return d;
-        }
-      } catch (e) { /* 试下一个 */ }
+    if (state.api) {
+      probeApi(state.api).then((d) => { if (d) applyBlocked(d.blocked, d.worst); }).catch(() => {});
+      return { ok: true, cached: true };
     }
+    for (const base of API_LIST) {
+      const d = await probeApi(base);
+      if (d) return d;
+    }
+    return null;
+  }
+
+  /* 单次探测：2.5 秒超时，失败返回 null */
+  async function probeApi(base) {
+    try {
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), 2500);
+      const r = await fetch(base + '/api/ping', { signal: ctl.signal, cache: 'no-store' });
+      clearTimeout(t);
+      if (!r.ok) return null;
+      const d = await r.json();
+      if (d && d.ok) {
+        state.api = base;
+        localStorage.setItem(LS_API, base);
+        return d;
+      }
+    } catch (e) { /* 探测失败，交给调用方决定 */ }
     return null;
   }
 
@@ -746,6 +774,90 @@
     }
   }
 
+  /* 访客区块：保留用户选中的历史日期，避免 30 秒自动刷新把视图弹回今天 */
+  function renderVisitBlock(v) {
+    const sel = $('#visitDay');
+    const cur = sel ? sel.value : '';
+    const days = v.vdays || [];
+    const newest = days.length ? days[0].d : '';
+    fillVisitDays(days);
+    if (sel) {
+      const hasCur = cur && Array.from(sel.options).some((o) => o.value === cur);
+      if (cur && cur !== newest && hasCur) {
+        sel.value = cur;
+        loadVisitDay(cur);
+        return;
+      }
+      if (newest) sel.value = newest;
+    }
+    const recentList = v.recent || [];
+    /* 当天还没人访问（例如刚过零点）：自动跳到最近有数据的那一天，避免空表 */
+    if (!recentList.length && days.length) {
+      if (sel) sel.value = days[0].d;
+      loadVisitDay(days[0].d);
+      return;
+    }
+    renderVisitRows(recentList, v.recentTotal || 0);
+  }
+
+  /* 渲染访客明细的表格行 */
+  function renderVisitRows(list, total) {
+    const vl = $('#visitList');
+    if (!vl) return;
+    vl.innerHTML = '';
+    const cnt = $('#visitCount');
+    if (cnt) {
+      cnt.textContent = list.length ? `显示 ${list.length} 条 · 当日共 ${total} 条` : '';
+    }
+    if (!list.length) {
+      vl.innerHTML = '<div class="empty">这一天没有访问记录</div>';
+      return;
+    }
+    list.forEach((it) => {
+      const r = document.createElement('div');
+      r.className = 'visit-row';
+      r.innerHTML = '<span class="vt"></span><span class="vi"></span>' +
+                    '<span class="vc"></span><span class="vd"></span><span class="vb"></span>';
+      $('.vt', r).textContent = fmtTime(it.t);
+      $('.vi', r).textContent = it.ip || '—';
+      $('.vc', r).textContent =
+        [ccName(it.cc), it.reg, it.city].filter(Boolean).join(' · ') || '—';
+      $('.vd', r).textContent = [it.dev, it.os].filter(Boolean).join(' · ');
+      $('.vb', r).textContent = it.br || '—';
+      vl.appendChild(r);
+    });
+  }
+
+  /* 填充日期下拉：按天分片，可回看历史 */
+  function fillVisitDays(vdays) {
+    const sel = $('#visitDay');
+    if (!sel) return;
+    const cur = sel.value;
+    sel.innerHTML = '';
+    if (!vdays.length) {
+      const o = document.createElement('option');
+      o.value = ''; o.textContent = '今日';
+      sel.appendChild(o);
+      return;
+    }
+    vdays.forEach((x) => {
+      const o = document.createElement('option');
+      o.value = x.d;
+      o.textContent = `${x.d}（${x.n} 条）`;
+      sel.appendChild(o);
+    });
+    if (cur && vdays.some((x) => x.d === cur)) sel.value = cur;
+  }
+
+  /* 拉取指定日期的明细 */
+  async function loadVisitDay(d) {
+    if (!d) return;
+    try {
+      const r = await call('/api/visits?d=' + encodeURIComponent(d));
+      if (r && r.ok) renderVisitRows(r.list || [], r.total || 0);
+    } catch (e) { /* 失败保持现状 */ }
+  }
+
   function renderVisitors(v, t) {
     const row = $('#statRow');
     row.innerHTML = '';
@@ -801,6 +913,14 @@
       $('i', g).textContent = n + ' 次';
       geo.appendChild(g);
     });
+
+    /* 访客明细：表格 + 日期选择（按天分片，可回看历史） */
+    renderVisitBlock(v);
+    const vsel = $('#visitDay');
+    if (vsel && !vsel.dataset.bound) {
+      vsel.dataset.bound = '1';
+      vsel.addEventListener('change', () => loadVisitDay(vsel.value));
+    }
     $('#paramFresh').textContent = '更新于 ' + fmtDate(Date.now());
   }
 
@@ -923,10 +1043,11 @@
     const ping = await pickApi();
     if (!ping) {
       toast('后台连接失败，请检查网络后刷新', true);
-    } else {
+    } else if (!ping.cached) {
       applyBlocked(ping.blocked, ping.worst);
-      fetch(state.api + '/api/ping?v=1', { cache: 'no-store' }).catch(() => {});
     }
+    /* 访客计数上报：独立发起，失败不影响页面 */
+    if (state.api) fetch(state.api + '/api/ping?v=1', { cache: 'no-store' }).catch(() => {});
     go(first, true);
     if (!location.hash) location.hash = 'home';
   })();

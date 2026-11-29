@@ -83,31 +83,92 @@ async function putJson(env, key, obj) {
   await env.BUCKET.put(key, JSON.stringify(obj), { httpMetadata: { contentType: 'application/json' } });
 }
 
-/* ---------- 统计 ---------- */
-const monthKey = (d = new Date()) => d.toISOString().slice(0, 7);
-const dayKey = (d = new Date()) => d.toISOString().slice(0, 10);
-const emptyStats = () => ({ m: monthKey(), up: 0, down: 0, writes: 0, reads: 0, ips: [], days: {} });
+/* 统计 ---------- */
+/* 按北京时间（UTC+8）划天/月：否则凌晨 0-8 点的访问会被算到前一天的桶里 */
+const TZ_MS = 8 * 3600000;
+const tzNow = () => new Date(Date.now() + TZ_MS);
+const monthKey = (d) => (d ? new Date(d) : tzNow()).toISOString().slice(0, 7);
+const dayKey = (d) => (d ? new Date(d) : tzNow()).toISOString().slice(0, 10);
+/* 访客明细按天分片存储：每次访问只读写当天那个文件，历史再多也不影响写入速度 */
+const visitKey = (d) => `_data/visits/${d}.json`;
+const DAY_CAP = 2000;      // 单日最多保留条数
+const KEEP_DAYS = 365;     // 明细保留天数（按天分片后可安全放大）
+const emptyStats = () => ({ m: monthKey(), up: 0, down: 0, writes: 0, reads: 0, ips: [], days: {}, vdays: {} });
+
+/* UA 粗解析：够用即可，不引第三方库 */
+function osOf(ua) {
+  const s = ua.toLowerCase();
+  if (/windows nt 10|windows nt 11/.test(s)) return 'Windows 10/11';
+  if (/windows/.test(s)) return 'Windows';
+  if (/iphone/.test(s)) return 'iPhone';
+  if (/ipad/.test(s)) return 'iPad';
+  if (/android/.test(s)) return 'Android';
+  if (/mac os x|macintosh/.test(s)) return 'macOS';
+  if (/linux/.test(s)) return 'Linux';
+  if (/harmony/.test(s)) return 'HarmonyOS';
+  return '未知系统';
+}
+function brOf(ua) {
+  const s = ua;
+  if (/MicroMessenger/i.test(s)) return '微信';
+  if (/QuarkPC|Quark/i.test(s)) return '夸克';
+  if (/QQBrowser/i.test(s)) return 'QQ浏览器';
+  if (/Edg\//i.test(s)) return 'Edge';
+  if (/Chrome\//i.test(s) && !/Edg|OPR/.test(s)) return 'Chrome';
+  if (/Firefox\//i.test(s)) return 'Firefox';
+  if (/Safari\//i.test(s)) return 'Safari';
+  return '其它';
+}
+
 
 async function loadStats(env) {
   const s = await getJson(env, K.stats, null);
   const st = s && typeof s === 'object' ? s : emptyStats();
   st.days = st.days || {};
   st.ips = st.ips || [];
+  st.vdays = st.vdays || {};          // 明细索引：{ 'YYYY-MM-DD': 条数 }
+  delete st.recent;                    // 旧版的单数组明细已废弃，迁到按天分片
   if (st.m !== monthKey()) { st.m = monthKey(); st.up = 0; st.down = 0; st.writes = 0; st.reads = 0; st.ips = []; }
-  // 只保留最近 14 天
+  // 只保留最近 14 天的聚合统计
   const keys = Object.keys(st.days).sort();
   while (keys.length > 14) delete st.days[keys.shift()];
+  // 明细索引最多留 KEEP_DAYS 天
+  const vk = Object.keys(st.vdays).sort();
+  while (vk.length > KEEP_DAYS) delete st.vdays[vk.shift()];
   return st;
+}
+/* 读取某天的访客明细 */
+async function loadDay(env, d) {
+  const a = await getJson(env, visitKey(d), []);
+  return Array.isArray(a) ? a : [];
+}
+/* 清理超过保留天数的分片文件（仅在跨天时触发，不增加日常开销） */
+async function pruneVisits(env, st) {
+  const cutoff = Date.now() - KEEP_DAYS * 86400000;
+  const old = Object.keys(st.vdays).filter((d) => {
+    const t = Date.parse(d + 'T00:00:00+08:00');
+    return !isNaN(t) && t < cutoff;
+  });
+  if (!old.length) return;
+  for (const d of old) {
+    try { await env.BUCKET.delete(visitKey(d)); } catch (e) { /* 忽略单个失败 */ }
+    delete st.vdays[d];
+  }
+  await saveStats(env, st);
 }
 async function saveStats(env, st) { await putJson(env, K.stats, st); }
 
 async function touchVisit(request, env) {
   try {
-    const st = await loadStats(env);
     const d = dayKey();
+    const ip = request.headers.get('CF-Connecting-IP') || '0';
+    const uaRaw = request.headers.get('User-Agent') || '';
+
+    /* 第一轮：并行读取聚合统计与当天分片（原来是串行，白等多一次往返） */
+    const [st, list] = await Promise.all([loadStats(env), loadDay(env, d)]);
+
     const day = st.days[d] || (st.days[d] = { v: 0, u: 0, c: {}, dev: {} });
     day.v++;
-    const ip = request.headers.get('CF-Connecting-IP') || '0';
     const h = (await hmac(ip, env.SECRET || 'x')).slice(0, 12);
     if (!st.ips.includes(h)) {
       st.ips.push(h);
@@ -117,10 +178,35 @@ async function touchVisit(request, env) {
     const cf = request.cf || {};
     const country = cf.country || '未知';
     day.c[country] = (day.c[country] || 0) + 1;
-    const ua = (request.headers.get('User-Agent') || '').toLowerCase();
+    const ua = uaRaw.toLowerCase();
     const dev = /mobile|android|iphone|ipad|harmony/.test(ua) ? '移动端' : '桌面端';
     day.dev[dev] = (day.dev[dev] || 0) + 1;
-    await saveStats(env, st);
+
+    /* 明细记录：写入「当天」分片，历史再多也不拖慢写入 */
+    list.unshift({
+      t: Date.now(),
+      ip: ip === '0' ? '未知' : ip,
+      cc: cf.country || '',
+      reg: cf.region || '',
+      city: cf.city || '',
+      dev: dev,
+      os: osOf(uaRaw),
+      br: brOf(uaRaw),
+      p: new URL(request.url).pathname,
+    });
+    if (list.length > DAY_CAP) list.length = DAY_CAP;
+
+    st.vdays[d] = list.length;
+    const dayChanged = st.lastDay !== d;
+    st.lastDay = d;
+
+    /* 第二轮：并行写回两个对象 */
+    await Promise.all([
+      putJson(env, visitKey(d), list),
+      saveStats(env, st),
+    ]);
+
+    if (dayChanged) { try { await pruneVisits(env, st); } catch (e) {} }
   } catch (e) { /* 统计失败不影响主流程 */ }
 }
 
@@ -254,7 +340,7 @@ async function dlUrl(env, id) {
 
 /* ---------- 主入口 ---------- */
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
 
@@ -266,9 +352,14 @@ export default {
         return jsonOut({ ok: true, service: 'yinshi-api', v: 2, blocked: q.blocked });
       }
 
-      /* 访问上报 + 全局状态 */
+      /* 访问上报 + 全局状态
+         访客统计写入放后台：前端是 fire-and-forget 上报，不必等 R2 读写完成再回响应。
+         本地直调 fetch(request, env) 时没有 ctx，退回串行 await 以兼容测试。 */
       if (path === '/api/ping') {
-        if (url.searchParams.get('v') === '1') await touchVisit(request, env);
+        if (url.searchParams.get('v') === '1') {
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(touchVisit(request, env));
+          else await touchVisit(request, env);
+        }
         const q = await checkQuota(env);
         return jsonOut({ ok: true, blocked: q.blocked, worst: q.worst, guardAt: q.guardAt });
       }
@@ -296,19 +387,39 @@ export default {
           const okp = (await validParamToken(env, request)) || (await validToken(env, request, 'all'));
           if (!okp) return err('NO_AUTH', '请先输入参数页密码', 401);
         }
-        const [q, st, server] = await Promise.all([checkQuota(env), loadStats(env), getJson(env, K.server, null)]);
+        const [q, st, server, todayList] = await Promise.all([
+          checkQuota(env), loadStats(env), getJson(env, K.server, null), loadDay(env, dayKey()),
+        ]);
         const days = Object.entries(st.days).sort().slice(-7).map(([d, v]) => ({ d, v: v.v || 0, u: v.u || 0 }));
         const today = st.days[dayKey()] || { v: 0, u: 0, c: {}, dev: {} };
         const topCountries = Object.entries(today.c || {}).sort((a, b) => b[1] - a[1]).slice(0, 5);
+        /* 可选日期列表：按天分片后可以回看很久以前 */
+        const vdays = Object.keys(st.vdays || {}).sort().reverse()
+          .map((d) => ({ d, n: st.vdays[d] || 0 })).slice(0, 365);
         return jsonOut({
           ok: true, quota: q, server: server || null,
           visitors: {
             today: today.v || 0, todayUniq: today.u || 0,
             monthUniq: st.ips.length, days,
             countries: topCountries, devices: today.dev || {},
+            recent: todayList.slice(0, 500),
+            recentTotal: st.vdays[dayKey()] || todayList.length,
+            vdays,
           },
           traffic: { up: st.up || 0, down: st.down || 0 },
         });
+      }
+
+      /* 指定日期的访客明细（参数页翻历史用） */
+      if (path === '/api/visits') {
+        if (env.PARAM_PW) {
+          const okp = (await validParamToken(env, request)) || (await validToken(env, request, 'all'));
+          if (!okp) return err('NO_AUTH', '请先输入参数页密码', 401);
+        }
+        const d = String(url.searchParams.get('d') || '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return err('BAD_DATE', '日期格式应为 YYYY-MM-DD', 400);
+        const list = await loadDay(env, d);
+        return jsonOut({ ok: true, d, total: list.length, list: list.slice(0, 500) });
       }
 
       /* 文件页口令：FILE_PW 单独一把（未设置时回落到 PAGE_PW / 主人密码） */
