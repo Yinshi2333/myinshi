@@ -9,9 +9,6 @@
   const LS_API = 'ys_api_base';
   const SS = { tok: 'ys_tok', rec: 'ys_ok_rec', fil: 'ys_ok_fil', par: 'ys_ok_par', ptok: 'ys_par_tok' };
 
-  /* 参数页密码的 SHA-256（明文不落在源码里） */
-  const PARAMS_HASH = 'ffee99c0babc453ee93fa1e46da0d31897859916f8d6e0171fed501e371cd1e1';
-
   const state = {
     api: localStorage.getItem(LS_API) || '',
     token: sessionStorage.getItem(SS.tok) || '',
@@ -183,11 +180,8 @@
     return true;
   }
 
-  async function sha256Hex(str) {
-    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
-    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-  }
-
+  /* 参数页口令只在服务端校验：前端不保存任何口令的哈希，
+     离线爆破无从下手，在线尝试受 Worker 的 8 次/15 分钟限流约束 */
   async function ensureParamsGate() {
     if (sessionStorage.getItem(SS.par)) return true;
     const pw = await askPw({
@@ -195,9 +189,6 @@
       desc: '请输入参数页面密码',
       okText: '进入',
       verify: async (p) => {
-        let h = '';
-        try { h = await sha256Hex(p); } catch (e) { return '当前浏览器不支持，请用 HTTPS 打开'; }
-        if (h !== PARAMS_HASH) return '密码不正确';
         const r = await call('/api/params/auth', { method: 'POST', body: JSON.stringify({ pw: p }) });
         if (r.ok) {
           if (r.token && r.token !== 'open') {
@@ -208,7 +199,7 @@
         }
         if (r.error === 'TOO_MANY') return r.message || '尝试过于频繁，请稍后再试';
         if (r.error === 'BAD_PW') return '密码不正确';
-        return null; /* 服务端还没升级时，本地校验已通过就放行 */
+        return '服务暂时不可用，请稍后再试';
       },
     });
     if (pw === null) return false;
