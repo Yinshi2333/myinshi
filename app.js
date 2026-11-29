@@ -7,7 +7,7 @@
     'https://yinshi-api.yinshi98233.workers.dev',
   ];
   const LS_API = 'ys_api_base';
-  const SS = { tok: 'ys_tok', rec: 'ys_ok_rec', fil: 'ys_ok_fil', par: 'ys_ok_par' };
+  const SS = { tok: 'ys_tok', rec: 'ys_ok_rec', fil: 'ys_ok_fil', par: 'ys_ok_par', ptok: 'ys_par_tok' };
 
   /* 参数页密码的 SHA-256（明文不落在源码里） */
   const PARAMS_HASH = 'ffee99c0babc453ee93fa1e46da0d31897859916f8d6e0171fed501e371cd1e1';
@@ -15,6 +15,7 @@
   const state = {
     api: localStorage.getItem(LS_API) || '',
     token: sessionStorage.getItem(SS.tok) || '',
+    paramTok: sessionStorage.getItem(SS.ptok) || '',
     view: 'home',
     blocked: false,
     recId: null,
@@ -76,6 +77,7 @@
     if (!state.api) throw new Error('NO_API');
     const headers = Object.assign({}, opt.headers || {});
     if (state.token) headers['X-Token'] = state.token;
+    if (state.paramTok) headers['X-Param'] = state.paramTok;
     if (opt.body && !(opt.body instanceof FormData)) headers['Content-Type'] = 'application/json';
     const res = await fetch(state.api + path, {
       method: opt.method || 'GET',
@@ -193,11 +195,20 @@
       desc: '请输入参数页面密码',
       okText: '进入',
       verify: async (p) => {
-        try {
-          return (await sha256Hex(p)) === PARAMS_HASH ? null : '密码不正确';
-        } catch (e) {
-          return '当前浏览器不支持，请用 HTTPS 打开';
+        let h = '';
+        try { h = await sha256Hex(p); } catch (e) { return '当前浏览器不支持，请用 HTTPS 打开'; }
+        if (h !== PARAMS_HASH) return '密码不正确';
+        const r = await call('/api/params/auth', { method: 'POST', body: JSON.stringify({ pw: p }) });
+        if (r.ok) {
+          if (r.token && r.token !== 'open') {
+            state.paramTok = r.token;
+            sessionStorage.setItem(SS.ptok, r.token);
+          }
+          return null;
         }
+        if (r.error === 'TOO_MANY') return r.message || '尝试过于频繁，请稍后再试';
+        if (r.error === 'BAD_PW') return '密码不正确';
+        return null; /* 服务端还没升级时，本地校验已通过就放行 */
       },
     });
     if (pw === null) return false;
@@ -799,7 +810,17 @@
 
   async function loadParams() {
     const r = await call('/api/status');
-    if (!r.ok) { if (r.message) toast(r.message, true); return; }
+    if (!r.ok) {
+      if (r.error === 'NO_AUTH') {
+        state.paramTok = '';
+        sessionStorage.removeItem(SS.ptok);
+        sessionStorage.removeItem(SS.par);
+        go('params');
+        return;
+      }
+      if (r.message) toast(r.message, true);
+      return;
+    }
     applyBlocked(r.quota.blocked, r.quota.worst);
     renderQuota(r.quota);
     renderVisitors(r.visitors || { today: 0, todayUniq: 0, monthUniq: 0, days: [], countries: [], devices: {} }, r.traffic || { up: 0, down: 0 });
