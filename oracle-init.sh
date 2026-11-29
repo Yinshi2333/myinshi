@@ -38,7 +38,7 @@ chown -R www:www "$ROOT" 2>/dev/null || chown -R nginx:nginx "$ROOT" 2>/dev/null
 echo "===== 3/3 安装额度上报（每 5 分钟） ====="
 curl -fsSL --retry 3 "$REPO/report.sh" -o /tmp/report.sh || echo "  !! 上报脚本下载失败"
 if [ -s /tmp/report.sh ]; then
-  bash /tmp/report.sh --install --key 31ae58079b02d00d48627ffd >/dev/null 2>&1
+  bash /tmp/report.sh --install --key "${PUSH_KEY:?PUSH_KEY 未设置，请先 export}" >/dev/null 2>&1
   bash /tmp/report.sh --once >/dev/null 2>&1
   bash /tmp/report.sh --status 2>/dev/null | head -6
 fi
