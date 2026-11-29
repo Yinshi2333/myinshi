@@ -169,9 +169,12 @@
       desc: '请输入' + label + '页面密码',
       okText: '进入',
       verify: async (p) => {
-        const r = await call('/api/auth', { method: 'POST', body: JSON.stringify({ pw: p }) });
+        /* 记录页与文件页各有独立的服务端口令口子，前端不保存任何哈希 */
+        const ep = kind === 'records' ? '/api/auth' : '/api/fileauth';
+        const r = await call(ep, { method: 'POST', body: JSON.stringify({ pw: p }) });
         if (r.ok) { state.token = r.token; sessionStorage.setItem(SS.tok, r.token); return null; }
         if (r.error === 'QUOTA_LOCK') return '额度已达保护线，暂时无法进入';
+        if (r.error === 'TOO_MANY') return r.message || '尝试过于频繁，请稍后再试';
         return '密码不正确';
       },
     });

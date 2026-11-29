@@ -299,6 +299,22 @@ export default {
         });
       }
 
+      /* 文件页口令：FILE_PW 单独一把（未设置时回落到 PAGE_PW / 主人密码） */
+      if (path === '/api/fileauth' && request.method === 'POST') {
+        const qf = await checkQuota(env);
+        if (qf.blocked) return err('QUOTA_LOCK', '额度已达保护线，功能已锁定', 403, { quota: qf });
+        const bf = await request.json().catch(() => ({}));
+        const pwf = String(bf.pw || '');
+        const rlf = await rlCheck(env, request);
+        if (!rlf.ok) return err('TOO_MANY', '尝试过于频繁，请 ' + rlf.wait + ' 分钟后再试', 429);
+        if (safeEqual(pwf, env.FILE_PW || env.PAGE_PW || '') || isMaster(env, pwf)) {
+          await rlClear(env, rlf.id, rlf.st);
+          return jsonOut({ ok: true, token: await issueToken(env) });
+        }
+        await rlFail(env, rlf.id, rlf.st);
+        return err('BAD_PW', '密码不正确', 401);
+      }
+
       /* 整站密码 */
       if (path === '/api/auth' && request.method === 'POST') {
         const q = await checkQuota(env);
